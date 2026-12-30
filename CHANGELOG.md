@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 (unreleased)
+## 1.0.0
 
 Security release. Re-run `tehilim generate` after upgrading: the unique-key
 check below needs the regenerated client.
@@ -30,6 +30,7 @@ check below needs the regenerated client.
 - Reads cached inside a transaction survived its rollback.
 - `mysql://` URLs were not parsed and connected to the default local server.
 - `push` output and URL errors no longer show the password.
+- `push` failed on MySQL after creating the tables.
 - Backslashes in MySQL string defaults and JSON paths are escaped.
 - A migration statement preceded by a `--` comment was skipped but recorded as
   applied.

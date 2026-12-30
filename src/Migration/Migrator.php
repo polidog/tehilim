@@ -46,8 +46,10 @@ final class Migrator
         $path = $this->store->writeMigration($id, $statements);
 
         $this->ensureTracking();
-        $this->applyStatements($statements);
-        $this->record($id, implode("\n", $statements));
+        // Same path as deploy(), so `-- MANUAL:` notes never reach the server.
+        $sql = implode("\n", $statements);
+        $this->applyStatements($this->splitSql($sql));
+        $this->record($id, $sql);
 
         $this->store->writeSnapshot($newSchemaSrc);
 
@@ -69,7 +71,8 @@ final class Migrator
         foreach ($ids as $id) {
             if (isset($applied[$id]) && !$this->checksumMatches($applied[$id], $this->store->readMigrationSql($id))) {
                 throw new RuntimeException(
-                    "Migration {$id} was modified after it was applied. Restore the file, or add a new migration instead.",
+                    "Migration {$id} was modified after it was applied to this database. Restore the file or add a new migration; "
+                    . "on a development database you can also run 'migrate reset'.",
                 );
             }
         }
