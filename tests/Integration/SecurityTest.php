@@ -57,6 +57,10 @@ model Member {
 
   @@id([orgId, userId])
 }
+
+model Log {
+  category String
+}
 TXT;
 
     private string $workDir;
@@ -118,6 +122,32 @@ TXT;
 
         $this->expectException(InvalidArgumentException::class);
         $db->member->delete(['where' => ['orgId' => 1]]);
+    }
+
+    public function testModelWithoutUniqueKeyRejectsSingleRowOperations(): void
+    {
+        $db = $this->seeded();
+        $db->log->insertMany(['data' => [['category' => 'x'], ['category' => 'x']]]);
+
+        try {
+            $db->log->delete(['where' => ['category' => 'x']]);
+            self::fail('delete accepted a non-unique filter');
+        } catch (InvalidArgumentException) {
+            self::assertSame(2, $db->log->count());
+        }
+    }
+
+    public function testMalformedLogicalGroupsAreRejected(): void
+    {
+        $db = $this->seeded();
+        foreach ([['AND' => 'x'], ['OR' => 'x'], ['NOT' => 'x'], ['AND' => ['x']]] as $where) {
+            try {
+                $db->user->deleteMany(['where' => $where]);
+                self::fail('malformed group accepted');
+            } catch (InvalidArgumentException) {
+                self::assertSame(3, $db->user->count());
+            }
+        }
     }
 
     public function testUnknownWhereColumnIsRejectedInsteadOfMatchingEverything(): void
@@ -255,23 +285,27 @@ TXT;
         (new Generator(Parser::parseString($schema), $this->workDir . '/out', $namespace))->generate();
     }
 
-    public function testMysqlLiteralsEscapeBackslashes(): void
+    public function testMysqlLiteralsDoNotDependOnBackslashEscapes(): void
     {
         $d = new MySqlDriver(new PDO('sqlite::memory:'));
         $sql = $d->createTableSql(new TableDef('T', [
             new ColumnDef(name: 'v', phpType: 'string', nullable: false, default: '\\'),
         ]));
-        self::assertStringContainsString("DEFAULT '\\\\'", $sql);
+        self::assertStringContainsString("DEFAULT _utf8mb4 X'5c'", $sql);
 
-        // The JSON path keeps the quote inside the key: $."a\".\"b"
-        self::assertStringContainsString('\'$."a\\\\".\\\\"b"\'', $d->jsonExtractText('`p`', ['a"."b']));
+        // The JSON path keeps the quotes inside the key.
+        self::assertStringContainsString(
+            "_utf8mb4 X'" . bin2hex('$."a\".\"b"') . "'",
+            $d->jsonExtractText('`p`', ['a"."b']),
+        );
     }
 
     public function testMigrationRunsStatementsThatFollowAComment(): void
     {
-        [$migrator, $pdo] = $this->migrator("CREATE TABLE a(id int);\n-- it's; a note\nCREATE TABLE b(id int);\n-- end\n");
+        [$migrator, $pdo] = $this->migrator("CREATE TABLE a(id int);\n-- it's; a note\nCREATE TABLE b(id int);\nCREATE TABLE `c--d`(id int);\n-- end\n");
         $migrator->deploy();
         self::assertContains('b', Drivers::forPdo($pdo)->listTables());
+        self::assertContains('c--d', Drivers::forPdo($pdo)->listTables());
         self::assertSame([], $migrator->deploy());
     }
 
@@ -283,6 +317,13 @@ TXT;
 
         file_put_contents($file, "CREATE TABLE a(id int);\r\n");
         self::assertSame([], $migrator->deploy(), 'line endings alone are not an edit');
+
+        // The other direction: applied from a CRLF checkout, then LF.
+        file_put_contents($file, "CREATE TABLE a(id int);\n");
+        [$crlf] = $this->migrator("CREATE TABLE a(id int);\r\n");
+        $crlf->deploy();
+        file_put_contents($file, "CREATE TABLE a(id int);\n");
+        self::assertSame([], $crlf->deploy());
 
         file_put_contents($file, "DROP TABLE a;\n");
         $this->expectException(RuntimeException::class);
@@ -301,7 +342,9 @@ TXT;
     /** @return array{Migrator,PDO} */
     private function migrator(string $sql): array
     {
-        mkdir($this->workDir . '/migrations/20200101_a', 0755, true);
+        if (!is_dir($this->workDir . '/migrations/20200101_a')) {
+            mkdir($this->workDir . '/migrations/20200101_a', 0755, true);
+        }
         file_put_contents($this->workDir . '/migrations/20200101_a/migration.sql', $sql);
         $pdo = new PDO('sqlite::memory:');
 

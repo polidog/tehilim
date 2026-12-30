@@ -283,11 +283,17 @@ final class MySqlDriver extends AbstractPdoDriver
     }
 
     /**
-     * MySQL treats a backslash inside a string literal as an escape character
-     * (unless NO_BACKSLASH_ESCAPES is set), so it has to be doubled as well.
+     * Whether a backslash escapes inside a string literal depends on the
+     * server's NO_BACKSLASH_ESCAPES mode, and a migration may run on another
+     * server than the one it was generated on. A hex literal means the same
+     * in both modes.
      */
     private function stringLiteral(string $s): string
     {
-        return "'" . str_replace(['\\', "'"], ['\\\\', "''"], $s) . "'";
+        if (str_contains($s, '\\')) {
+            return "_utf8mb4 X'" . bin2hex($s) . "'";
+        }
+
+        return "'" . str_replace("'", "''", $s) . "'";
     }
 }

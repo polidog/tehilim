@@ -9,12 +9,14 @@ check below needs the regenerated client.
 
 - `findUnique`, `update`, `delete` and `upsert` throw unless `where` holds plain
   non-null values that include a complete unique key. An empty `where` used to
-  update or delete every row.
+  update or delete every row. Models without any unique key must use
+  `findFirst`, `updateMany` or `deleteMany` instead.
 - Unknown columns in `where`, `select` and `orderBy` throw. On SQLite an unknown
   `where` column could match every row, and an unknown `select` column returned
   all columns. A `select` that picks nothing also throws.
 - Negative or non-integer `take` / `skip`, and non-integer strings for integer
-  columns, throw. An empty operator array throws; an empty `OR` matches nothing.
+  columns, throw. An empty operator array throws; an empty `OR` matches nothing;
+  a malformed `AND` / `OR` / `NOT` throws.
 - Unsupported options in a database URL throw. `sslmode` used to be dropped, so
   `?sslmode=require` could connect without TLS. User name and password are now
   percent-decoded.

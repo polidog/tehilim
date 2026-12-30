@@ -49,11 +49,16 @@ final class Config
      */
     public static function redact(#[SensitiveParameter] string $url): string
     {
-        // Greedy up to the last "@" so a password with an unescaped "/" or "@"
-        // is covered as well.
-        $url = preg_replace('#^([a-z]+)://.*@#is', '$1://***@', $url) ?? '***';
+        if (preg_match('#^[^:/]*://#', $url) !== 1) {
+            // Native DSN: only ";" separates parameters.
+            return preg_replace('/\b(password|pwd)=[^;]*/i', '$1=***', $url) ?? '***';
+        }
 
-        return preg_replace('/\b(password|pwd)=[^;&]*/i', '$1=***', $url) ?? '***';
+        // Greedy up to the last "@" so a password with an unescaped "/" or "@"
+        // is covered as well. Any scheme: unsupported URLs are reported too.
+        $url = preg_replace('#^([^:/]*)://.*@#s', '$1://***@', $url) ?? '***';
+
+        return preg_replace('/\b(password|pwd)=[^&]*/i', '$1=***', $url) ?? '***';
     }
 
     private static function fromServerUrl(

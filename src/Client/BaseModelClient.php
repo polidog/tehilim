@@ -75,14 +75,14 @@ abstract class BaseModelClient
 
     /**
      * Column groups that identify at most one row (primary key, @unique,
-     * composite @@id / @@unique). Empty when the model declares none, or when
+     * composite @@id / @@unique). Empty when the model declares none; null when
      * the client was generated before this method existed.
      *
-     * @return list<list<string>>
+     * @return null|list<list<string>>
      */
-    protected function uniqueKeys(): array
+    protected function uniqueKeys(): ?array
     {
-        return [];
+        return null;
     }
 
     /** @return array<string, Relation> */
@@ -837,7 +837,7 @@ abstract class BaseModelClient
             }
         }
         $keys = $this->uniqueKeys();
-        if ($keys === []) {
+        if ($keys === null) {
             return;
         }
         foreach ($keys as $key) {
@@ -846,7 +846,8 @@ abstract class BaseModelClient
             }
         }
 
-        throw new InvalidArgumentException("{$op} 'where' must include a complete unique key of " . $this->table());
+        throw new InvalidArgumentException("{$op} 'where' must include a complete unique key of " . $this->table()
+            . ($keys === [] ? ', which declares none; use findFirst / updateMany / deleteMany' : ''));
     }
 
     private function rowLimit(string $name, mixed $value): int

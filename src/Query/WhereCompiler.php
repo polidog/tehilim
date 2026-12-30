@@ -55,10 +55,16 @@ final class WhereCompiler
         $parts = [];
         foreach ($where as $key => $value) {
             if ($key === 'AND' || $key === 'OR') {
+                if (!is_array($value)) {
+                    throw new InvalidArgumentException("'{$key}' in where must be a list of filters");
+                }
                 $sub = [];
-
-                /** @var list<array<string,mixed>> $value */
                 foreach ($value as $g) {
+                    if (!is_array($g)) {
+                        throw new InvalidArgumentException("'{$key}' in where must be a list of filters");
+                    }
+
+                    /** @var array<string,mixed> $g */
                     $sub[] = '(' . $this->compileGroup($g, $driver, $columnTypes, $params) . ')';
                 }
                 if ($sub === []) {
@@ -72,6 +78,10 @@ final class WhereCompiler
                 continue;
             }
             if ($key === 'NOT') {
+                if (!is_array($value)) {
+                    throw new InvalidArgumentException("'NOT' in where must be a filter");
+                }
+
                 /** @var array<string,mixed> $value */
                 $parts[] = 'NOT (' . $this->compileGroup($value, $driver, $columnTypes, $params) . ')';
 

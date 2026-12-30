@@ -140,7 +140,7 @@ final class Migrator
         $lf = str_replace("\r\n", "\n", $sql);
 
         return array_any(
-            [$sql, $lf, rtrim($lf, "\n")],
+            [$sql, $lf, rtrim($lf, "\n"), str_replace("\n", "\r\n", $lf)],
             static fn (string $s): bool => hash_equals($recorded, hash('sha256', $s)),
         );
     }
@@ -268,7 +268,7 @@ final class Migrator
 
                 continue;
             }
-            if ($c === "'" || $c === '"') {
+            if ($c === "'" || $c === '"' || $c === '`') {
                 $inString = true;
                 $stringChar = $c;
 

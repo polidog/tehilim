@@ -29,6 +29,8 @@ final class ConfigTest extends TestCase
     {
         yield 'unescaped slash in password' => ['postgres://u:se/cret@h/db'];
 
+        yield 'scheme with punctuation' => ['postgresql+psycopg2://u:secret@h/db'];
+
         yield 'unknown scheme' => ['oracle://u:secret@h/db'];
 
         yield 'unsupported option' => ['postgres://u:secret@h/db?sslmod=require'];
@@ -44,6 +46,7 @@ final class ConfigTest extends TestCase
     {
         self::assertSame('mysql://***@h/db', Config::redact('mysql://u:p/a@ss@h/db'));
         self::assertSame('pgsql:host=h;password=***;dbname=d', Config::redact('pgsql:host=h;password=x;dbname=d'));
+        self::assertSame('pgsql:host=h;password=***;dbname=d', Config::redact('pgsql:host=h;password=se&cret;dbname=d'));
         self::assertSame('sqlite:./dev.sqlite', Config::redact('sqlite:./dev.sqlite'));
     }
 
