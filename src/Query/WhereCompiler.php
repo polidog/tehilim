@@ -28,7 +28,8 @@ final class WhereCompiler
 {
     /**
      * @param array<string,mixed>  $where
-     * @param array<string,string> $columnTypes field => php type
+     * @param array<string,string> $columnTypes field => php type; a field that is
+     *                                          not listed here is rejected
      *
      * @return array{0:string,1:list<mixed>}
      */
@@ -60,6 +61,12 @@ final class WhereCompiler
                 foreach ($value as $g) {
                     $sub[] = '(' . $this->compileGroup($g, $driver, $columnTypes, $params) . ')';
                 }
+                if ($sub === []) {
+                    // Neutral element: "all of nothing" holds, "any of nothing" does not.
+                    $parts[] = $key === 'AND' ? '1=1' : '1=0';
+
+                    continue;
+                }
                 $parts[] = '(' . implode($key === 'AND' ? ' AND ' : ' OR ', $sub) . ')';
 
                 continue;
@@ -83,8 +90,12 @@ final class WhereCompiler
      */
     private function compileField(string $field, mixed $value, Driver $driver, array $columnTypes, array &$params): string
     {
+        // SQLite silently reads an unknown double-quoted identifier as a string
+        // literal, so a mistyped or attacker-chosen key could turn the condition
+        // into a constant that matches every row.
+        $type = $columnTypes[$field]
+            ?? throw new InvalidArgumentException("Unknown column '{$field}' in where");
         $col = $driver->quoteIdent($field);
-        $type = $columnTypes[$field] ?? 'string';
 
         if (!is_array($value)) {
             if ($value === null) {
@@ -103,6 +114,10 @@ final class WhereCompiler
             }
 
             return $this->compileJsonPath($col, $value, $driver, $params);
+        }
+
+        if ($value === []) {
+            throw new InvalidArgumentException("Empty where filter on field '{$field}'");
         }
 
         $clauses = [];

@@ -106,11 +106,13 @@ abstract class BaseClient
 
                 return $result;
             } catch (Rollback $r) {
+                $this->flushCache();
                 $this->safeSavepoint($pdo, "ROLLBACK TO SAVEPOINT {$sp}");
                 $this->safeSavepoint($pdo, "RELEASE SAVEPOINT {$sp}");
 
                 return $r->payload;
             } catch (Throwable $e) {
+                $this->flushCache();
                 $this->safeSavepoint($pdo, "ROLLBACK TO SAVEPOINT {$sp}");
                 $this->safeSavepoint($pdo, "RELEASE SAVEPOINT {$sp}");
 
@@ -126,10 +128,13 @@ abstract class BaseClient
 
             return $result;
         } catch (Rollback $r) {
+            // Reads cached inside the transaction saw writes that no longer exist.
+            $this->flushCache();
             $this->safeRollback();
 
             return $r->payload;
         } catch (Throwable $e) {
+            $this->flushCache();
             $this->safeRollback();
 
             throw $e;
