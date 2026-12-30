@@ -55,6 +55,8 @@ final class Generator
             }
         }
 
+        $this->assertSafeNames();
+
         $modelDir = $this->outputDir . '/Model';
         if (!is_dir($modelDir) && !mkdir($modelDir, 0755, true) && !is_dir($modelDir)) {
             throw new RuntimeException("Cannot create directory: {$modelDir}");
@@ -67,6 +69,57 @@ final class Generator
 
         $rootPath = $this->outputDir . '/' . $this->clientClass . '.php';
         file_put_contents($rootPath, $this->renderRootClient());
+    }
+
+    /**
+     * Names end up in generated PHP code, PHPDoc and file paths. The parser only
+     * yields plain identifiers for most of them, but `@map`, `@@map` and the
+     * namespace are free-form strings, and a schema written by `pull` takes its
+     * names from the database.
+     */
+    private function assertSafeNames(): void
+    {
+        $ident = '[A-Za-z_][A-Za-z0-9_]*';
+        if (preg_match("/^{$ident}(\\\\{$ident})*$/D", $this->namespace) !== 1) {
+            throw new RuntimeException("Generator namespace '{$this->namespace}' is not a valid PHP namespace.");
+        }
+        foreach ($this->schema->models as $model) {
+            $names = [$model->name];
+            foreach ($model->fields as $field) {
+                $names[] = $field->name;
+                // Column names are also written into PHPDoc, where they cannot be escaped.
+                if (preg_match('~[\x00-\x1f\x7f\'"\\\]|\*/~', $field->columnName()) === 1) {
+                    throw new RuntimeException("Column name of {$model->name}.{$field->name} contains unsupported characters.");
+                }
+            }
+            foreach ($names as $name) {
+                if (preg_match("/^{$ident}$/D", $name) !== 1) {
+                    throw new RuntimeException("'{$name}' in model '{$model->name}' is not a valid identifier.");
+                }
+            }
+        }
+    }
+
+    /** @return list<list<string>> */
+    private function uniqueKeys(Model $model): array
+    {
+        $keys = array_map(static fn (Field $f): array => [$f->columnName()], $model->uniqueFields());
+        foreach ([$model->compositePrimaryKey() ?? [], ...$model->compositeUniqueGroups()] as $group) {
+            if ($group !== []) {
+                $keys[] = array_map(
+                    static fn (string $name): string => $model->field($name)?->columnName() ?? $name,
+                    $group,
+                );
+            }
+        }
+
+        return $keys;
+    }
+
+    /** Array-shape key, quoted unless it is a plain identifier. */
+    private function shapeKey(string $column): string
+    {
+        return preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $column) === 1 ? $column : "'{$column}'";
     }
 
     private function renderRootClient(): string
@@ -115,7 +168,7 @@ final class {$this->clientClass} extends BaseClient
      * Convenience: parse a URL into a PDO then build the client.
      * For full control over PDO attributes, use fromPdo() instead.
      */
-    public static function fromUrl(string \$url, ?string \$user = null, ?string \$password = null): self
+    public static function fromUrl(#[\\SensitiveParameter] string \$url, ?string \$user = null, #[\\SensitiveParameter] ?string \$password = null): self
     {
         return self::fromPdo(Config::pdo(\$url, \$user, \$password));
     }
@@ -139,7 +192,7 @@ PHP;
     private function renderModelClient(Model $model): string
     {
         $name = $model->name;
-        $table = $model->tableName();
+        $tableLiteral = var_export($model->tableName(), true);
         $pk = $model->primaryKey();
         $pkName = $pk?->columnName();
 
@@ -163,6 +216,8 @@ PHP;
             array_map(static fn (Field $f): string => $f->columnName(), $model->scalarFields()),
             array_map(static fn (Field $f): string => TypeFormatter::columnType($f), $model->scalarFields()),
         ));
+
+        $uniqueKeysArray = '[' . implode(', ', array_map($this->phpArrayList(...), $this->uniqueKeys($model))) . ']';
 
         $primaryConst = $pkName === null ? 'null' : var_export($pkName, true);
         $primaryKeyReturnType = $pkName === null ? '?string' : 'string';
@@ -197,7 +252,7 @@ final class {$name} extends BaseModelClient
 
     protected function table(): string
     {
-        return '{$table}';
+        return {$tableLiteral};
     }
 
     protected function primaryKey(): {$primaryKeyReturnType}
@@ -215,6 +270,12 @@ final class {$name} extends BaseModelClient
     protected function columnTypes(): array
     {
         return {$columnTypesArray};
+    }
+
+    /** @return list<list<string>> */
+    protected function uniqueKeys(): array
+    {
+        return {$uniqueKeysArray};
     }
 
 {$relationsMethod}
@@ -415,7 +476,7 @@ PHP;
     {
         $parts = [];
         foreach ($model->scalarFields() as $f) {
-            $parts[] = "{$f->columnName()}: " . TypeFormatter::phpType($f);
+            $parts[] = $this->shapeKey($f->columnName()) . ': ' . TypeFormatter::phpType($f);
         }
         if ($parts === []) {
             return 'array{}';
@@ -431,7 +492,7 @@ PHP;
     {
         $parts = [];
         foreach ($model->scalarFields() as $f) {
-            $parts[] = "{$f->columnName()}: " . TypeFormatter::phpType($f);
+            $parts[] = $this->shapeKey($f->columnName()) . ': ' . TypeFormatter::phpType($f);
         }
         foreach ($relations as $name => $info) {
             $rel = $info['relation'];
@@ -451,7 +512,7 @@ PHP;
         $parts = [];
         foreach ($model->scalarFields() as $f) {
             $optional = $this->isInsertOptional($f);
-            $key = $f->columnName() . ($optional ? '?' : '');
+            $key = $this->shapeKey($f->columnName()) . ($optional ? '?' : '');
             $parts[] = $key . ': ' . TypeFormatter::phpType($f);
         }
         foreach ($relations as $name => $info) {
@@ -472,7 +533,7 @@ PHP;
     {
         $parts = [];
         foreach ($model->scalarFields() as $f) {
-            $parts[] = $f->columnName() . '?: ' . TypeFormatter::phpType($f);
+            $parts[] = $this->shapeKey($f->columnName()) . '?: ' . TypeFormatter::phpType($f);
         }
         foreach ($relations as $name => $info) {
             if (!$info['relation']->isManyToMany()) {
@@ -495,7 +556,7 @@ PHP;
                 continue;
             }
             $seen[$name] = true;
-            $parts[] = $name . '?: ' . TypeFormatter::phpType($f);
+            $parts[] = $this->shapeKey($name) . '?: ' . TypeFormatter::phpType($f);
         }
 
         $compositeCols = [];
@@ -513,7 +574,7 @@ PHP;
             }
             $field = $model->field($col);
             $type = $field !== null ? TypeFormatter::phpType($field) : 'mixed';
-            $parts[] = $col . '?: ' . $type;
+            $parts[] = $this->shapeKey($col) . '?: ' . $type;
             $seen[$col] = true;
         }
 
@@ -551,7 +612,7 @@ PHP;
         $literals = [];
         foreach ($model->scalarFields() as $f) {
             $col = $f->columnName();
-            $mapParts[] = $col . '?: bool';
+            $mapParts[] = $this->shapeKey($col) . '?: bool';
             $literals[] = var_export($col, true);
         }
         $mapForm = 'array{' . implode(', ', $mapParts) . '}';
