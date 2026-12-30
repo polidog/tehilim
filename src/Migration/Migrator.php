@@ -62,11 +62,20 @@ final class Migrator
     public function deploy(): array
     {
         $this->ensureTracking();
-        $applied = $this->appliedIds();
-        $applied = array_flip($applied);
+        $applied = $this->appliedChecksums();
+        $ids = $this->store->listMigrations();
+
+        // Check everything before applying anything.
+        foreach ($ids as $id) {
+            if (isset($applied[$id]) && !$this->checksumMatches($applied[$id], $this->store->readMigrationSql($id))) {
+                throw new RuntimeException(
+                    "Migration {$id} was modified after it was applied. Restore the file, or add a new migration instead.",
+                );
+            }
+        }
 
         $done = [];
-        foreach ($this->store->listMigrations() as $id) {
+        foreach ($ids as $id) {
             if (isset($applied[$id])) {
                 continue;
             }
@@ -86,7 +95,7 @@ final class Migrator
     public function status(): array
     {
         $this->ensureTracking();
-        $applied = array_flip($this->appliedIds());
+        $applied = $this->appliedChecksums();
         $out = [];
         foreach ($this->store->listMigrations() as $id) {
             $out[] = ['id' => $id, 'applied' => isset($applied[$id])];
@@ -122,21 +131,38 @@ final class Migrator
         return $src;
     }
 
-    /** @return list<string> */
-    private function appliedIds(): array
+    /**
+     * dev() records the checksum without the file's trailing newline while
+     * deploy() records the whole file; line endings may change on checkout.
+     */
+    private function checksumMatches(string $recorded, string $sql): bool
+    {
+        $lf = str_replace("\r\n", "\n", $sql);
+
+        return array_any(
+            [$sql, $lf, rtrim($lf, "\n"), str_replace("\n", "\r\n", $lf)],
+            static fn (string $s): bool => hash_equals($recorded, hash('sha256', $s)),
+        );
+    }
+
+    /** @return array<string,string> migration id => recorded checksum */
+    private function appliedChecksums(): array
     {
         $pdo = $this->driver->pdo();
         $sql = sprintf(
-            'SELECT %s FROM %s ORDER BY %s',
+            'SELECT %s, %s FROM %s ORDER BY %s',
             $this->driver->quoteIdent('id'),
+            $this->driver->quoteIdent('checksum'),
             $this->driver->quoteIdent(self::TRACKING_TABLE),
             $this->driver->quoteIdent('id'),
         );
         $stmt = $pdo->prepare($sql);
         $stmt->execute();
-        $rows = $stmt->fetchAll(PDO::FETCH_COLUMN);
 
-        return array_values(array_map(strval(...), $rows));
+        /** @var array<string,string> $rows */
+        $rows = $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
+
+        return $rows;
     }
 
     private function ensureTracking(): void
@@ -182,11 +208,10 @@ final class Migrator
     private function runStatements(array $statements): void
     {
         foreach ($statements as $sql) {
-            $trim = trim($sql);
-            if ($trim === '' || str_starts_with($trim, '--')) {
-                continue;
+            $sql = trim($sql);
+            if ($sql !== '' && $sql !== ';') {
+                $this->run($sql);
             }
-            $this->run($sql);
         }
     }
 
@@ -215,8 +240,8 @@ final class Migrator
     }
 
     /**
-     * Split a SQL file into individual statements at top-level semicolons.
-     * Naive but sufficient for our generated DDL.
+     * Split a SQL file into individual statements at top-level semicolons,
+     * dropping `--` line comments. Naive but sufficient for our generated DDL.
      *
      * @return list<string>
      */
@@ -230,6 +255,11 @@ final class Migrator
 
         for ($i = 0; $i < $len; ++$i) {
             $c = $sql[$i];
+            if (!$inString && $c === '-' && ($sql[$i + 1] ?? '') === '-') {
+                $i += strcspn($sql, "\n", $i) - 1;
+
+                continue;
+            }
             $buf .= $c;
             if ($inString) {
                 if ($c === $stringChar) {
@@ -238,7 +268,7 @@ final class Migrator
 
                 continue;
             }
-            if ($c === "'" || $c === '"') {
+            if ($c === "'" || $c === '"' || $c === '`') {
                 $inString = true;
                 $stringChar = $c;
 

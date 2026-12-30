@@ -12,6 +12,7 @@ use Polidog\Tehilim\Schema\Ast\Generator;
 use Polidog\Tehilim\Schema\Ast\Invocation;
 use Polidog\Tehilim\Schema\Ast\Model;
 use Polidog\Tehilim\Schema\Ast\Schema;
+use RuntimeException;
 
 /**
  * Renders a Schema AST back into `.tehilim` source text. The output round-trips
@@ -23,6 +24,8 @@ final class SchemaPrinter
 
     public function print(Schema $schema): string
     {
+        $this->assertPrintable($schema);
+
         $blocks = [];
 
         foreach ($schema->datasources as $ds) {
@@ -36,6 +39,25 @@ final class SchemaPrinter
         }
 
         return implode("\n\n", $blocks) . "\n";
+    }
+
+    /**
+     * Model, field and type names are written bare. `pull` takes them from the
+     * live database, so a table name holding schema syntax would otherwise be
+     * re-parsed as extra models or attributes.
+     */
+    private function assertPrintable(Schema $schema): void
+    {
+        foreach ($schema->models as $model) {
+            foreach ([$model->name, ...array_map(static fn (Field $f): string => $f->name, $model->fields)] as $name) {
+                if (preg_match(self::IDENT . 'D', $name) !== 1) {
+                    throw new RuntimeException(
+                        'Cannot represent the name ' . json_encode($name, JSON_INVALID_UTF8_SUBSTITUTE)
+                        . ' in a schema: only letters, digits and underscores are supported.',
+                    );
+                }
+            }
+        }
     }
 
     private function printDatasource(Datasource $ds): string

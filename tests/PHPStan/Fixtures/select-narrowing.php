@@ -52,7 +52,7 @@ function selectIncludesPkExplicitly(User $client): void
 
 function allFalseFallsBack(User $client): void
 {
-    // No true entries → don't narrow, return full row
+    // No true entries → don't narrow (the runtime rejects this select)
     $row = $client->findUnique([
         'where'  => ['id' => 1],
         'select' => ['id' => false, 'email' => false],

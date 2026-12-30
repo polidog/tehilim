@@ -124,6 +124,11 @@ final class MySqlDriver extends AbstractPdoDriver
         return $sql;
     }
 
+    protected function quotePathLiteral(string $path): string
+    {
+        return $this->stringLiteral($path);
+    }
+
     protected function columnSql(ColumnDef $col, bool $isPrimary): string
     {
         $parts = [$this->quoteIdent($col->name), $this->sqlType($col)];
@@ -274,6 +279,21 @@ final class MySqlDriver extends AbstractPdoDriver
             return (string) $v;
         }
 
-        return "'" . str_replace("'", "''", (string) $v) . "'";
+        return $this->stringLiteral((string) $v);
+    }
+
+    /**
+     * Whether a backslash escapes inside a string literal depends on the
+     * server's NO_BACKSLASH_ESCAPES mode, and a migration may run on another
+     * server than the one it was generated on. A hex literal means the same
+     * in both modes.
+     */
+    private function stringLiteral(string $s): string
+    {
+        if (str_contains($s, '\\')) {
+            return "_utf8mb4 X'" . bin2hex($s) . "'";
+        }
+
+        return "'" . str_replace("'", "''", $s) . "'";
     }
 }

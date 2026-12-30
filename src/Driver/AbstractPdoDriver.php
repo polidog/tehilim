@@ -208,6 +208,7 @@ abstract class AbstractPdoDriver implements Driver
 
         return match ($phpType) {
             'bool' => $value ? 1 : 0,
+            'int', 'BigInt' => $this->bindInt($value),
             'DateTime' => $value instanceof DateTimeInterface
                 ? $value->format('Y-m-d H:i:s')
                 : (string) $value,
@@ -282,5 +283,18 @@ abstract class AbstractPdoDriver implements Driver
     protected function primaryKeyInline(): bool
     {
         return false;
+    }
+
+    /**
+     * MySQL compares an integer column with '1abc' as if it were 1, so refuse
+     * strings that are not integers instead of leaving it to the server.
+     */
+    private function bindInt(mixed $value): mixed
+    {
+        if (is_string($value) && preg_match('/^[+-]?\d+$/D', $value) !== 1) {
+            throw new InvalidArgumentException('Integer column given a non-integer string');
+        }
+
+        return $value;
     }
 }

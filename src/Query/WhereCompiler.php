@@ -28,7 +28,8 @@ final class WhereCompiler
 {
     /**
      * @param array<string,mixed>  $where
-     * @param array<string,string> $columnTypes field => php type
+     * @param array<string,string> $columnTypes field => php type; a field that is
+     *                                          not listed here is rejected
      *
      * @return array{0:string,1:list<mixed>}
      */
@@ -54,17 +55,33 @@ final class WhereCompiler
         $parts = [];
         foreach ($where as $key => $value) {
             if ($key === 'AND' || $key === 'OR') {
+                if (!is_array($value)) {
+                    throw new InvalidArgumentException("'{$key}' in where must be a list of filters");
+                }
                 $sub = [];
-
-                /** @var list<array<string,mixed>> $value */
                 foreach ($value as $g) {
+                    if (!is_array($g)) {
+                        throw new InvalidArgumentException("'{$key}' in where must be a list of filters");
+                    }
+
+                    /** @var array<string,mixed> $g */
                     $sub[] = '(' . $this->compileGroup($g, $driver, $columnTypes, $params) . ')';
+                }
+                if ($sub === []) {
+                    // Neutral element: "all of nothing" holds, "any of nothing" does not.
+                    $parts[] = $key === 'AND' ? '1=1' : '1=0';
+
+                    continue;
                 }
                 $parts[] = '(' . implode($key === 'AND' ? ' AND ' : ' OR ', $sub) . ')';
 
                 continue;
             }
             if ($key === 'NOT') {
+                if (!is_array($value)) {
+                    throw new InvalidArgumentException("'NOT' in where must be a filter");
+                }
+
                 /** @var array<string,mixed> $value */
                 $parts[] = 'NOT (' . $this->compileGroup($value, $driver, $columnTypes, $params) . ')';
 
@@ -83,8 +100,12 @@ final class WhereCompiler
      */
     private function compileField(string $field, mixed $value, Driver $driver, array $columnTypes, array &$params): string
     {
+        // SQLite silently reads an unknown double-quoted identifier as a string
+        // literal, so a mistyped or attacker-chosen key could turn the condition
+        // into a constant that matches every row.
+        $type = $columnTypes[$field]
+            ?? throw new InvalidArgumentException("Unknown column '{$field}' in where");
         $col = $driver->quoteIdent($field);
-        $type = $columnTypes[$field] ?? 'string';
 
         if (!is_array($value)) {
             if ($value === null) {
@@ -103,6 +124,10 @@ final class WhereCompiler
             }
 
             return $this->compileJsonPath($col, $value, $driver, $params);
+        }
+
+        if ($value === []) {
+            throw new InvalidArgumentException("Empty where filter on field '{$field}'");
         }
 
         $clauses = [];

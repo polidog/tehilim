@@ -73,6 +73,18 @@ abstract class BaseModelClient
     /** @return array<string,string> */
     abstract protected function columnTypes(): array;
 
+    /**
+     * Column groups that identify at most one row (primary key, @unique,
+     * composite @@id / @@unique). Empty when the model declares none; null when
+     * the client was generated before this method existed.
+     *
+     * @return null|list<list<string>>
+     */
+    protected function uniqueKeys(): ?array
+    {
+        return null;
+    }
+
     /** @return array<string, Relation> */
     protected function relations(): array
     {
@@ -86,6 +98,8 @@ abstract class BaseModelClient
      */
     protected function doFindUnique(array $args): ?array
     {
+        $this->assertUniqueWhere('findUnique', $args['where']);
+
         return $this->findOneCached('findUnique', $args);
     }
 
@@ -108,7 +122,7 @@ abstract class BaseModelClient
     {
         $cache = $this->activeCache();
         $cacheKey = $cache !== null ? $this->cacheKey('findMany', $args) : null;
-        if ($cache !== null && $cacheKey !== null && $cache->has($cacheKey)) {
+        if ($cache !== null && $cache->has($cacheKey)) {
             /** @var list<array<string,mixed>> $hit */
             $hit = $cache->get($cacheKey);
 
@@ -117,7 +131,7 @@ abstract class BaseModelClient
 
         return $this->profile('findMany', function () use ($args, $cache, $cacheKey): array {
             $out = $this->execFindMany($args);
-            if ($cache !== null && $cacheKey !== null) {
+            if ($cache !== null) {
                 $cache->set($cacheKey, $out);
             }
 
@@ -195,6 +209,7 @@ abstract class BaseModelClient
      */
     protected function doUpdate(array $args): array
     {
+        $this->assertUniqueWhere('update', $args['where']);
         $this->root?->flushCache();
 
         return $this->profile('update', function () use ($args): array {
@@ -245,6 +260,7 @@ abstract class BaseModelClient
      */
     protected function doDelete(array $args): array
     {
+        $this->assertUniqueWhere('delete', $args['where']);
         $this->root?->flushCache();
 
         return $this->profile('delete', function () use ($args): array {
@@ -273,6 +289,7 @@ abstract class BaseModelClient
      */
     protected function doUpsert(array $args): array
     {
+        $this->assertUniqueWhere('upsert', $args['where']);
         $this->root?->flushCache();
 
         return $this->profile('upsert', function () use ($args): array {
@@ -398,7 +415,7 @@ abstract class BaseModelClient
     {
         $cache = $this->activeCache();
         $cacheKey = $cache !== null ? $this->cacheKey('count', $args) : null;
-        if ($cache !== null && $cacheKey !== null && $cache->has($cacheKey)) {
+        if ($cache !== null && $cache->has($cacheKey)) {
             return (int) $cache->get($cacheKey);
         }
 
@@ -414,7 +431,7 @@ abstract class BaseModelClient
             $row = $stmt->fetch();
             $count = (int) ($row['c'] ?? 0);
 
-            if ($cache !== null && $cacheKey !== null) {
+            if ($cache !== null) {
                 $cache->set($cacheKey, $count);
             }
 
@@ -465,7 +482,7 @@ abstract class BaseModelClient
     {
         $cache = $this->activeCache();
         $cacheKey = $cache !== null ? $this->cacheKey($op, $args) : null;
-        if ($cache !== null && $cacheKey !== null && $cache->has($cacheKey)) {
+        if ($cache !== null && $cache->has($cacheKey)) {
             /** @var null|array<string,mixed> $hit */
             $hit = $cache->get($cacheKey);
 
@@ -476,7 +493,7 @@ abstract class BaseModelClient
             $args['take'] = 1;
             $rows = $this->execFindMany($args);
             $row = $rows[0] ?? null;
-            if ($cache !== null && $cacheKey !== null) {
+            if ($cache !== null) {
                 $cache->set($cacheKey, $row);
             }
 
@@ -505,10 +522,10 @@ abstract class BaseModelClient
         $sql .= $this->orderByClause($args['orderBy'] ?? null);
 
         if (isset($args['take'])) {
-            $sql .= ' LIMIT ' . (int) $args['take'];
+            $sql .= ' LIMIT ' . $this->rowLimit('take', $args['take']);
         }
         if (isset($args['skip'])) {
-            $sql .= ' OFFSET ' . (int) $args['skip'];
+            $sql .= ' OFFSET ' . $this->rowLimit('skip', $args['skip']);
         }
 
         $stmt = $this->driver->pdo()->prepare($sql);
@@ -590,9 +607,7 @@ abstract class BaseModelClient
 
         $targetClient = $this->root->modelClient($relation->target);
 
-        $where = $subArgs['where'] ?? [];
-        $where[$foreignField] = ['in' => $ids];
-        $subArgs['where'] = $where;
+        $subArgs['where'] = $this->andWhere($subArgs['where'] ?? [], [$foreignField => ['in' => $ids]]);
 
         $related = $targetClient->doFindMany($subArgs);
 
@@ -688,9 +703,10 @@ abstract class BaseModelClient
         }
 
         $targetClient = $this->root->modelClient($relation->target);
-        $where = $subArgs['where'] ?? [];
-        $where[$foreignPk] = ['in' => array_values($foreignIdSet)];
-        $subArgs['where'] = $where;
+        $subArgs['where'] = $this->andWhere(
+            $subArgs['where'] ?? [],
+            [$foreignPk => ['in' => array_values($foreignIdSet)]],
+        );
         $targets = $targetClient->doFindMany($subArgs);
 
         $targetsByPk = [];
@@ -781,6 +797,68 @@ abstract class BaseModelClient
             }
             $ins->execute([$localId, $where[$foreignPk]]);
         }
+    }
+
+    /**
+     * Combine a caller-supplied filter with a relation's own key filter. Both
+     * must hold even when they target the same column, so they are ANDed
+     * rather than merged by key.
+     *
+     * @param array<string,mixed> $where
+     * @param array<string,mixed> $keyFilter
+     *
+     * @return array<string,mixed>
+     */
+    private function andWhere(array $where, array $keyFilter): array
+    {
+        return $where === [] ? $keyFilter : ['AND' => [$where, $keyFilter]];
+    }
+
+    /**
+     * Single-row operations must be given a filter that identifies one row.
+     * The generated PHPDoc says so, but nothing enforces it at runtime: an
+     * empty `where` would match the whole table, and an operator array
+     * (`['token' => ['not' => 'x']]`, easily produced by a query string) would
+     * match rows the caller never named.
+     *
+     * @param array<string,mixed> $where
+     */
+    private function assertUniqueWhere(string $op, array $where): void
+    {
+        if ($where === []) {
+            throw new InvalidArgumentException("{$op} requires a non-empty 'where' on " . $this->table());
+        }
+        foreach ($where as $col => $value) {
+            if ($value === null || is_array($value)) {
+                throw new InvalidArgumentException(
+                    "{$op} 'where' accepts only plain non-null values ('{$col}' on {$this->table()}); "
+                    . 'use findFirst / updateMany / deleteMany for operators',
+                );
+            }
+        }
+        $keys = $this->uniqueKeys();
+        if ($keys === null) {
+            return;
+        }
+        foreach ($keys as $key) {
+            if (array_diff($key, array_keys($where)) === []) {
+                return;
+            }
+        }
+
+        throw new InvalidArgumentException("{$op} 'where' must include a complete unique key of " . $this->table()
+            . ($keys === [] ? ', which declares none; use findFirst / updateMany / deleteMany' : ''));
+    }
+
+    private function rowLimit(string $name, mixed $value): int
+    {
+        $n = filter_var($value, FILTER_VALIDATE_INT);
+        // SQLite reads a negative LIMIT as "no limit".
+        if ($n === false || $n < 0) {
+            throw new InvalidArgumentException("'{$name}' must be a non-negative integer");
+        }
+
+        return $n;
     }
 
     /**
@@ -875,24 +953,21 @@ abstract class BaseModelClient
 
         if (array_is_list($select)) {
             foreach ($select as $col) {
-                if (is_string($col) && isset($valid[$col])) {
-                    $picked[] = $col;
-                }
+                $picked[] = $this->knownColumn($col, $valid);
             }
         } else {
             foreach ($select as $col => $on) {
-                if (!is_string($col) || !$on) {
-                    continue;
+                $known = $this->knownColumn($col, $valid);
+                if ($on) {
+                    $picked[] = $known;
                 }
-                if (!isset($valid[$col])) {
-                    continue;
-                }
-                $picked[] = $col;
             }
         }
 
+        // Falling back to every column here would hand back exactly the
+        // columns the caller tried to leave out.
         if ($picked === []) {
-            return $this->columns();
+            throw new InvalidArgumentException("'select' picks no column of " . $this->table());
         }
         $pk = $this->primaryKey();
         if ($pk !== null && !in_array($pk, $picked, true)) {
@@ -900,6 +975,20 @@ abstract class BaseModelClient
         }
 
         return $picked;
+    }
+
+    /**
+     * @param array<string,int> $valid
+     */
+    private function knownColumn(mixed $col, array $valid): string
+    {
+        if (!is_string($col) || !isset($valid[$col])) {
+            $label = is_scalar($col) ? (string) $col : get_debug_type($col);
+
+            throw new InvalidArgumentException("Unknown column '{$label}' on " . $this->table());
+        }
+
+        return $col;
     }
 
     /**
@@ -923,6 +1012,7 @@ abstract class BaseModelClient
             return '';
         }
         $list = array_is_list($orderBy) ? $orderBy : [$orderBy];
+        $valid = array_flip($this->columns());
 
         $parts = [];
         foreach ($list as $entry) {
@@ -932,7 +1022,7 @@ abstract class BaseModelClient
                 if (!in_array($dirUp, ['ASC', 'DESC'], true)) {
                     throw new InvalidArgumentException("orderBy direction must be 'asc' or 'desc'");
                 }
-                $parts[] = $this->driver->quoteIdent($col) . ' ' . $dirUp;
+                $parts[] = $this->driver->quoteIdent($this->knownColumn($col, $valid)) . ' ' . $dirUp;
             }
         }
 

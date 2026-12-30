@@ -133,6 +133,11 @@ $db  = TehilimClient::fromPdo($pdo);
 // $db = TehilimClient::fromUrl('mysql://user:pass@host/db');
 ```
 
+Percent-encode special characters in the user name and password. PostgreSQL
+URLs accept `sslmode`, `sslrootcert`, `sslcert`, `sslkey`, `sslcrl`,
+`connect_timeout` and `application_name` as query options; any other option
+throws instead of being ignored. For TLS to MySQL, build the PDO yourself.
+
 ## Single-row CRUD
 
 ```php
@@ -199,6 +204,21 @@ $db->doc->findMany(['where' => [
 PostgreSQL `#>>`/`#>`, MySQL `JSON_EXTRACT`/`JSON_CONTAINS`, SQLite
 `json_extract`/`json_each`). **SQLite is supported too** via JSON1 (Prisma
 does not support SQLite here).
+
+### Filters built from user input
+
+Values are always bound and column names are checked against the schema, but
+**operators are part of the array**. If a request value can be an array
+(`?token[not]=x`), `findFirst` / `findMany` / `updateMany` / `deleteMany` will
+treat it as an operator, so cast it first:
+
+```php
+$db->user->findFirst(['where' => ['token' => (string) $token]]);
+```
+
+`findUnique`, `update`, `delete` and the `where` of `upsert` only accept plain
+non-null values that include a complete unique key, and throw otherwise.
+Likewise, never pass request data straight to `data`: any column can be set.
 
 ## Relations: `include` and `select`
 
@@ -647,9 +667,8 @@ includes:
   ```
   Dynamic arrays (`$select` built at runtime, or a partial union of
   shapes) fall back to the unnarrowed `XxxRow` shape.
-- Keys not present in the row shape are skipped silently. Relation
-  names belong to `include`, not `select` — passing them here narrows
-  to nothing useful, just as the runtime ignores them.
+- The narrowing skips keys that are not in the row shape, but the runtime
+  throws on them. Relation names belong to `include`, not `select`.
 
 ### Verifying it works
 

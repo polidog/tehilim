@@ -104,6 +104,8 @@ $db  = TehilimClient::fromPdo($pdo);
 // $db = TehilimClient::fromUrl('mysql://user:pass@host/db');
 ```
 
+ユーザー名とパスワードの特殊文字はパーセントエンコードしてください。PostgreSQL の URL では `sslmode` / `sslrootcert` / `sslcert` / `sslkey` / `sslcrl` / `connect_timeout` / `application_name` をクエリオプションとして指定できます。それ以外のオプションは無視せず例外になります。MySQL に TLS で接続する場合は PDO を自分で組み立ててください。
+
 ## 単一行の CRUD
 
 ```php
@@ -163,6 +165,16 @@ $db->doc->findMany(['where' => [
 ```
 
 `path` は常にキーの配列で渡します(ドライバが方言へ変換: PostgreSQL `#>>`/`#>`、MySQL `JSON_EXTRACT`/`JSON_CONTAINS`、SQLite `json_extract`/`json_each`)。**SQLite も JSON1 で対応**しています(Prisma は SQLite 非対応)。
+
+### ユーザー入力から where を組み立てるとき
+
+値は常にバインドされ、カラム名はスキーマと照合されますが、**演算子は配列の一部**です。リクエストの値が配列になりうる場合 (`?token[not]=x`)、`findFirst` / `findMany` / `updateMany` / `deleteMany` はそれを演算子として解釈するので、先にキャストしてください:
+
+```php
+$db->user->findFirst(['where' => ['token' => (string) $token]]);
+```
+
+`findUnique` / `update` / `delete` と `upsert` の `where` は、一意キーをすべて含む、null でない単純な値だけを受け付け、それ以外は例外になります。同様に、リクエストの内容をそのまま `data` に渡さないでください。どのカラムでも書き換えられてしまいます。
 
 ## リレーション: `include` と `select`
 
@@ -532,7 +544,7 @@ includes:
   ['select' => ['id' => true, 'email' => true]]    // map 形式
   ```
   動的に組み立てた配列 (`$select` を変数で渡す、union が解決しきれない等) は narrow されず元の `XxxRow` のまま。
-- row shape に存在しないキーは黙ってスキップ。リレーション名は `select` ではなく `include` の担当なので、ここに渡しても narrow には寄与しません (ランタイムも無視する挙動と一致)。
+- row shape に存在しないキーは narrow 時にはスキップされますが、ランタイムは例外を投げます。リレーション名は `select` ではなく `include` に渡してください。
 
 ### 動作確認
 
