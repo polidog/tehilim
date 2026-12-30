@@ -35,7 +35,7 @@ final class PushCommand
 
         (new SchemaSync($driver, $schema))->push(drop: true);
 
-        echo "Pushed schema to {$url}\n";
+        echo 'Pushed schema to ' . Config::redact($url) . "\n";
 
         return 0;
     }
