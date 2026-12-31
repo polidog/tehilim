@@ -26,22 +26,36 @@ final class SchemaSync
         $tables = TableBuilder::fromSchema($this->schema);
         $pdo = $this->driver->pdo();
 
+        // MySQL commits implicitly on every DDL statement, which would leave
+        // commit() without a transaction to end.
+        if (!$this->driver->supportsTransactionalDdl()) {
+            $this->recreate($pdo, $tables, $drop);
+
+            return;
+        }
+
         $pdo->beginTransaction();
 
         try {
-            if ($drop) {
-                foreach ($this->dropOrder($tables) as $existing) {
-                    $this->runDdl($pdo, $this->driver->dropTableIfExistsSql($existing));
-                }
-            }
-            foreach ($tables as $t) {
-                $this->runDdl($pdo, $this->driver->createTableSql($t));
-            }
+            $this->recreate($pdo, $tables, $drop);
             $pdo->commit();
         } catch (Throwable $e) {
             $pdo->rollBack();
 
             throw $e;
+        }
+    }
+
+    /** @param list<TableDef> $tables */
+    private function recreate(PDO $pdo, array $tables, bool $drop): void
+    {
+        if ($drop) {
+            foreach ($this->dropOrder($tables) as $existing) {
+                $this->runDdl($pdo, $this->driver->dropTableIfExistsSql($existing));
+            }
+        }
+        foreach ($tables as $t) {
+            $this->runDdl($pdo, $this->driver->createTableSql($t));
         }
     }
 
